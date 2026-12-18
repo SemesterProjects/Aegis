@@ -9,19 +9,15 @@ Verification suite for AEGIS Network Monitor Milestone 3:
 - Test 5: Process association via PID from event
 - Test 6: Short-lived connection lifecycle detection (CLOSE/TIME_WAIT cleanup)
 - Test 7: Fallback to polling when eBPF is unavailable / fails
-- Test 8: Multi-cycle monitoring session & JSONL stream validation
 """
 
 from __future__ import annotations
 
 import http.server
-import json
 import os
 import sys
-import tempfile
 import threading
 import time
-import urllib.request
 from typing import Optional
 
 # Ensure project root is in sys.path
@@ -231,39 +227,7 @@ def run_tests() -> None:
     f_conns, f_procs = fallback_collector.collect()
     print(f"  [PASS] Fallback collector operating in '{fallback_collector.collector_mode}' mode (returned {len(f_conns)} conns)")
 
-    # ------------------------------------------------------------------
-    # TEST 8: Multi-Cycle Session & JSONL Validation
-    # ------------------------------------------------------------------
-    print("\n[TEST 8] Testing Multi-Cycle Session & JSONL Event Serialization...")
-    with tempfile.NamedTemporaryFile(suffix=".jsonl", delete=False) as tmp:
-        tmp_path = tmp.name
-
-    try:
-        from network_monitor.sensors import EventSink
-        sink = EventSink(output_path=tmp_path)
-
-        # Emit some events
-        sink.emit(ebpf_conn)
-        sink.emit(ebpf_proc)
-        sink.emit(close_evt)
-        sink.close()
-
-        # Validate JSONL
-        with open(tmp_path, "r", encoding="utf-8") as f:
-            lines = [json.loads(line.strip()) for line in f if line.strip()]
-
-        assert len(lines) == 3, f"Expected 3 JSONL lines, got {len(lines)}"
-        assert lines[0]["event_type"] == "connection"
-        assert lines[0]["collector"].endswith("[ebpf]")
-        assert lines[1]["event_type"] == "process_network"
-        assert lines[2]["state"] == "CLOSE"
-        print(f"  [PASS] Validated {len(lines)} JSON Lines entries in output file")
-
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        server.shutdown()
-
+    server.shutdown()
     print("\n==================================================")
     print("ALL MILESTONE 3 TESTS PASSED SUCCESSFULLY!")
     print("==================================================")

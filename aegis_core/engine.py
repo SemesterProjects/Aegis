@@ -13,11 +13,8 @@ from typing import Iterable
 
 from .capabilities import HostCapabilities, discover_capabilities
 from .collectors import Collector, ProcessSnapshotCollector, stable_host_id
-from .correlation import CorrelationIndex
-from .detection import DetectionPipeline
-from .models import Environment, Event, EventKind, Finding, utc_now
+from .models import Environment, Event, EventKind, utc_now
 from .storage import EvidenceStore
-from .triage import InvestigationCase, TriageEngine
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,11 +52,10 @@ class CollectorRuntime:
 
 
 class MonitoringEngine:
-    """Coordinates read-only collectors and explainable detections.
+    """Coordinates read-only collectors and durable event storage.
 
     Production mode is designed for a supervised service process. It does not
-    contain response execution APIs: findings enter an external approval
-    workflow rather than modifying a monitored endpoint.
+    analyze or act on collected events.
 
     Creating via build_from_capability() is the preferred production entry point.
     The __init__ constructor remains available for explicit control (tests, etc.).
@@ -69,26 +65,19 @@ class MonitoringEngine:
         config: MonitoringConfig,
         *,
         collectors: Iterable[Collector] | None = None,
-        pipeline: DetectionPipeline | None = None,
         capabilities: HostCapabilities | None = None,
-        correlation: CorrelationIndex | None = None,
     ) -> None:
         self.config = config
         self.capabilities = capabilities or discover_capabilities()
         self.store = EvidenceStore(config.data_directory / "evidence.sqlite3")
         self.collectors = tuple(collectors or (ProcessSnapshotCollector(),))
-        self.pipeline = pipeline or DetectionPipeline()
-        self.correlation = correlation or CorrelationIndex()
-        self.triage = TriageEngine()
         self._stopped = threading.Event()
         self._started = False
         self._closed = False
         self._last_health_at: datetime | None = None
         self._collector_runtime = {collector.name: CollectorRuntime() for collector in self.collectors}
         self._event_count = 0
-        self._case_count = 0
         self._last_event_at: datetime | None = None
-        self._last_triage_at: datetime | None = None
 
     # ------------------------------------------------------------------
     # Production factory (preferred entry point)
@@ -182,10 +171,9 @@ class MonitoringEngine:
         }, host_id=self.config.host_id))
         self._write_runtime_status("running")
 
-    def run_once(self) -> tuple[Finding, ...]:
+    def run_once(self) -> None:
         if not self._started:
             raise RuntimeError("call start() before collecting telemetry")
-        findings: list[Finding] = []
         now = utc_now()
         for collector in self.collectors:
             runtime = self._collector_runtime[collector.name]
@@ -193,7 +181,7 @@ class MonitoringEngine:
                 continue
             try:
                 events = list(collector.collect(self.config.host_id))
-                findings.extend(self._ingest_batch(events))
+                self._ingest_batch(events)
                 runtime.failures = 0
                 runtime.next_attempt_at = None
                 runtime.last_success_at = now
@@ -209,7 +197,6 @@ class MonitoringEngine:
                     "retry_after_seconds": delay}, host_id=self.config.host_id))
         self._emit_health_if_due(now)
         self._write_runtime_status("running")
-        return tuple(findings)
 
     def run_forever(self) -> None:
         self.start()
@@ -245,9 +232,7 @@ class MonitoringEngine:
             "environment": self.config.environment.value,
             "collector_count": len(self.collectors),
             "event_count": self._event_count,
-            "case_count": self._case_count,
             "last_event_at": self._last_event_at.isoformat() if self._last_event_at else None,
-            "last_triage_at": self._last_triage_at.isoformat() if self._last_triage_at else None,
             "collectors": [runtime.as_event_data(name, now) for name, runtime in self._collector_runtime.items()],
             "evidence_chain_valid": self.store.verify_chain() if not self._closed else None,
         }
@@ -268,18 +253,6 @@ class MonitoringEngine:
         self.store.close()
         self._closed = True
 
-    def _create_investigation_case(self, finding: Finding) -> InvestigationCase | None:
-        evidence = [self.store.get_event_by_id(event_id) for event_id in finding.evidence_event_ids]
-        evidence = [event for event in evidence if event is not None]
-        if not evidence:
-            return None
-        if not self.triage.should_create_case(finding.canonical(), evidence):
-            return None
-        case = self.triage.create_case(finding.canonical(), evidence, self.config.host_id, os_name=self.capabilities.os_name)
-        self.store.append_case(case)
-        self._case_count += 1
-        self._last_triage_at = utc_now()
-        return case
     def _emit_health_if_due(self, now: datetime) -> None:
         if self._last_health_at and now - self._last_health_at < timedelta(seconds=self.config.health_interval_seconds):
             return
@@ -290,31 +263,18 @@ class MonitoringEngine:
             "evidence_chain_valid": self.store.verify_chain(),
         }, host_id=self.config.host_id))
 
-    def _ingest(self, event: Event) -> tuple[Finding, ...]:
+    def _ingest(self, event: Event) -> None:
         return self._ingest_batch([event])
 
-    def _ingest_batch(self, events: Iterable[Event]) -> tuple[Finding, ...]:
-        """Stamp and persist one collector cycle atomically, then triage it."""
+    def _ingest_batch(self, events: Iterable[Event]) -> None:
+        """Stamp and persist one collector cycle atomically."""
         stamped = [replace(event, run_id=self.config.run_id, ingested_at=utc_now()) for event in events]
         if not stamped:
-            return ()
+            return
         self.store.append_events(stamped)
-        findings: list[Finding] = []
         for event in stamped:
             self._event_count += 1
             self._last_event_at = event.observed_at
-            try:
-                self.correlation.ingest(event.canonical())
-            except Exception as exc:
-                self.store.append_event(Event(EventKind.HEALTH, "engine", {
-                    "action": "correlation_error", "error_type": type(exc).__name__,
-                    "error": str(exc)[:300]}, host_id=self.config.host_id, run_id=self.config.run_id))
-            for finding in self.pipeline.evaluate(event):
-                finding = replace(finding, run_id=self.config.run_id)
-                self.store.append_finding(finding)
-                self._create_investigation_case(finding)
-                findings.append(finding)
-        return tuple(findings)
 
     @property
     def _status_path(self) -> Path:

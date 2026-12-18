@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "aegis-core"
 version = "0.1.0"
-description = "Cross-platform, safety-governed endpoint monitoring core"
+description = "Cross-platform endpoint telemetry collection and event storage"
 requires-python = ">=3.11"
 dependencies = [
     "psutil>=5.9",
@@ -13,9 +13,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Retained so existing documented `.[enhanced,test]` commands remain valid.
-# Process/network collection and native file watching are core dependencies.
-enhanced = []
 test = ["pytest>=8"]
 
 [project.scripts]

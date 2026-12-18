@@ -9,8 +9,6 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-import hashlib
-import json
 import uuid
 from typing import Any, Mapping
 
@@ -22,14 +20,6 @@ class EventKind(str, Enum):
     AUTHENTICATION = "authentication"
     CONFIGURATION = "configuration"
     HEALTH = "health"
-
-
-class Severity(str, Enum):
-    INFO = "info"
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-    CRITICAL = "critical"
 
 
 class Environment(str, Enum):
@@ -75,33 +65,6 @@ class Event:
             raise ValueError("ingested_at must be timezone-aware")
         # Persist a concrete copy so callers cannot mutate an event post-ingest.
         object.__setattr__(self, "data", dict(self.data))
-
-    def canonical(self) -> dict[str, Any]:
-        return _normalise(asdict(self))
-
-    def digest(self) -> str:
-        encoded = json.dumps(self.canonical(), sort_keys=True, separators=(",", ":")).encode()
-        return hashlib.sha256(encoded).hexdigest()
-
-
-@dataclass(frozen=True, slots=True)
-class Finding:
-    rule_id: str
-    title: str
-    severity: Severity
-    confidence: float
-    evidence_event_ids: tuple[str, ...]
-    explanation: str
-    recommendation: str
-    created_at: datetime = field(default_factory=utc_now)
-    finding_id: str = field(default_factory=lambda: str(uuid.uuid4()))
-    run_id: str = "unknown"
-
-    def __post_init__(self) -> None:
-        if not 0.0 <= self.confidence <= 1.0:
-            raise ValueError("confidence must be between 0 and 1")
-        if not self.evidence_event_ids:
-            raise ValueError("a finding requires evidence")
 
     def canonical(self) -> dict[str, Any]:
         return _normalise(asdict(self))

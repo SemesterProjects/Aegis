@@ -1,8 +1,7 @@
-"""Aegis Core: safe, cross-platform monitoring primitives."""
+"""Aegis Core: cross-platform telemetry collection and event storage."""
 
-from .correlation import CorrelationIndex
 from .engine import MonitoringConfig, MonitoringEngine
-from .models import Environment, Event, EventKind, Finding, Severity
+from .models import Environment, Event, EventKind
 from .normalizers import (
     normalize_auth_event,
     normalize_connection_event,
@@ -15,17 +14,14 @@ from .normalizers import (
     normalize_traffic_event,
 )
 from .storage import EvidenceStore
-from .timeline import Timeline
 
 __all__ = [
     # Models
-    "Environment", "Event", "EventKind", "Finding", "Severity",
+    "Environment", "Event", "EventKind",
     # Engine
     "MonitoringConfig", "MonitoringEngine",
     # Storage
     "EvidenceStore",
-    # Query layers
-    "Timeline", "CorrelationIndex",
     # Normalization
     "normalize_connection_event", "normalize_traffic_event",
     "normalize_dns_event", "normalize_process_network_event",
